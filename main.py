@@ -9,7 +9,6 @@ client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
 
 CHANNELS = {
     "Fenwick": os.environ["SLACK_FENWICK_CHANNEL"],
-    "Kokomo": os.environ["SLACK_KOKOMO_CHANNEL"],
     "Madison": os.environ["SLACK_MADISON_CHANNEL"],
     "Park Place": os.environ["SLACK_PARK_PLACE_CHANNEL"],
     "Spinnaker": os.environ["SLACK_SPINNAKER_CHANNEL"],
@@ -248,10 +247,6 @@ rows = [
     extract_standard_property(
         "Fenwick",
         messages["Fenwick"],
-    ),
-    extract_standard_property(
-        "Kokomo",
-        messages["Kokomo"],
     ),
     *extract_madison_properties(
         messages["Madison"],
@@ -644,7 +639,7 @@ blocks = [
                 "type": "mrkdwn",
                 "text": (
                     "_South Beach is shown separately but remains included "
-                    "in the Madison group and five-hotel total. Beach income "
+                    "in the Madison group and four-hotel total. Beach income "
                     "is not included in room revenue._"
                 ),
             }
