@@ -9,9 +9,7 @@ client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
 
 CHANNELS = {
     "Fenwick": os.environ["SLACK_FENWICK_CHANNEL"],
-    "Madison": os.environ["SLACK_MADISON_CHANNEL"],
     "Park Place": os.environ["SLACK_PARK_PLACE_CHANNEL"],
-    "Spinnaker": os.environ["SLACK_SPINNAKER_CHANNEL"],
 }
 
 
@@ -110,31 +108,6 @@ def extract_standard_property(hotel_name: str, text: str) -> dict:
         "rooms_2025": rooms[0],
         "rooms_2026": rooms[1],
     }
-
-
-def extract_madison_properties(text: str) -> list[dict]:
-    sections = re.split(
-        r"\bSouth Beach\b",
-        text,
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )
-
-    if len(sections) != 2:
-        raise RuntimeError(
-            "Could not separate Madison Beach and South Beach."
-        )
-
-    return [
-        extract_standard_property(
-            "Madison Beach",
-            sections[0],
-        ),
-        extract_standard_property(
-            "South Beach",
-            sections[1],
-        ),
-    ]
 
 
 def extract_beach_income(text: str, labels: list[str]) -> float:
@@ -248,16 +221,9 @@ rows = [
         "Fenwick",
         messages["Fenwick"],
     ),
-    *extract_madison_properties(
-        messages["Madison"],
-    ),
     extract_standard_property(
         "Park Place",
         messages["Park Place"],
-    ),
-    extract_standard_property(
-        "Spinnaker",
-        messages["Spinnaker"],
     ),
 ]
 
@@ -339,17 +305,6 @@ park_place_beach = extract_beach_income(
     messages["Park Place"],
     ["Beach Sales"],
 )
-
-spinnaker_beach = extract_beach_income(
-    messages["Spinnaker"],
-    ["Beach Stand", "Beach Sales"],
-)
-
-combined_beach = (
-    park_place_beach
-    + spinnaker_beach
-)
-
 
 largest_gain = max(
     rows,
@@ -613,9 +568,7 @@ blocks = [
             "type": "mrkdwn",
             "text": (
                 f"*Beach Income:* "
-                f"Park Place {money(park_place_beach)} | "
-                f"Spinnaker {money(spinnaker_beach)} | "
-                f"Combined *{money(combined_beach)}*"
+                f"Park Place *{money(park_place_beach)}*"
             ),
         },
     },
@@ -631,19 +584,6 @@ blocks = [
                 + " ".join(summary_sentences)
             ),
         },
-    },
-    {
-        "type": "context",
-        "elements": [
-            {
-                "type": "mrkdwn",
-                "text": (
-                    "_South Beach is shown separately but remains included "
-                    "in the Madison group and four-hotel total. Beach income "
-                    "is not included in room revenue._"
-                ),
-            }
-        ],
     },
 ]
 
