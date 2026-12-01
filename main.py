@@ -1,8 +1,9 @@
 import os
 import re
-from datetime import datetime
 
 from slack_sdk import WebClient
+
+from sales_input import ReportError, read_history, report_date, select_report
 
 
 client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
@@ -11,103 +12,6 @@ CHANNELS = {
     "Fenwick": os.environ["SLACK_FENWICK_CHANNEL"],
     "Park Place": os.environ["SLACK_PARK_PLACE_CHANNEL"],
 }
-
-
-def latest_sales_message(hotel_name: str, channel_id: str) -> str:
-    response = client.conversations_history(
-        channel=channel_id,
-        limit=100,
-    )
-
-    for message in response.get("messages", []):
-        if message.get("subtype"):
-            continue
-
-        text = message.get("text", "")
-
-        if re.search(r"\bRev(?:enue)?\b", text, re.IGNORECASE):
-            return text
-
-    raise RuntimeError(f"No sales message found for {hotel_name}.")
-
-
-def extract_dates(text: str) -> list[str]:
-    return re.findall(
-        r"\b\d{1,2}/\d{1,2}/\d{4}\b",
-        text,
-    )
-
-
-def extract_money_values(text: str, pattern: str) -> list[float]:
-    matches = re.findall(
-        pattern,
-        text,
-        flags=re.IGNORECASE,
-    )
-
-    return [
-        float(value.replace(",", ""))
-        for value in matches
-    ]
-
-
-def extract_rooms(text: str) -> list[int]:
-    matches = re.findall(
-        r"\bRooms?\s*Sold\b\s*:?\s*([\d,]+)",
-        text,
-        flags=re.IGNORECASE,
-    )
-
-    return [
-        int(value.replace(",", ""))
-        for value in matches
-    ]
-
-
-def extract_standard_property(hotel_name: str, text: str) -> dict:
-    revenue = extract_money_values(
-        text,
-        r"\bRev(?:enue)?\b\s*:?\s*\$?\s*(-?[\d,]+(?:\.\d+)?)",
-    )
-
-    adr = extract_money_values(
-        text,
-        r"\bADR\b\s*:?\s*\$?\s*(-?[\d,]+(?:\.\d+)?)",
-    )
-
-    revpar = extract_money_values(
-        text,
-        r"\b(?:Rev\s*Par|RevPAR)\b\s*:?\s*\$?\s*(-?[\d,]+(?:\.\d+)?)",
-    )
-
-    rooms = extract_rooms(text)
-
-    if not (
-        len(revenue) == 2
-        and len(adr) == 2
-        and len(revpar) == 2
-        and len(rooms) == 2
-    ):
-        raise RuntimeError(
-            f"{hotel_name} had unexpected data counts: "
-            f"revenue={len(revenue)}, "
-            f"adr={len(adr)}, "
-            f"revpar={len(revpar)}, "
-            f"rooms={len(rooms)}.\n\n"
-            f"Message found:\n{text}"
-        )
-
-    return {
-        "hotel": hotel_name,
-        "revenue_2025": revenue[0],
-        "revenue_2026": revenue[1],
-        "adr_2025": adr[0],
-        "adr_2026": adr[1],
-        "revpar_2025": revpar[0],
-        "revpar_2026": revpar[1],
-        "rooms_2025": rooms[0],
-        "rooms_2026": rooms[1],
-    }
 
 
 def extract_beach_income(text: str, labels: list[str]) -> float:
@@ -207,35 +111,18 @@ def raw_cell(text: str) -> dict:
     }
 
 
-messages = {
-    hotel_name: latest_sales_message(
-        hotel_name,
-        channel_id,
-    )
-    for hotel_name, channel_id in CHANNELS.items()
+target = report_date()
+reports = {
+    hotel: select_report(read_history(client, channel_id, hotel), hotel, target)
+    for hotel, channel_id in CHANNELS.items()
 }
+rows = [report[0] for report in reports.values()]
+prior = reports["Fenwick"][1]
+if reports["Park Place"][1] != prior:
+    raise ReportError("Fenwick and Park Place have different prior-year comparison dates; no summary posted.")
 
-
-rows = [
-    extract_standard_property(
-        "Fenwick",
-        messages["Fenwick"],
-    ),
-    extract_standard_property(
-        "Park Place",
-        messages["Park Place"],
-    ),
-]
-
-
-dates = extract_dates(messages["Fenwick"])
-
-if len(dates) >= 2:
-    prior_date = dates[0]
-    current_date = dates[1]
-else:
-    current_date = datetime.now().strftime("%m/%d/%Y")
-    prior_date = "prior year"
+current_date = target.strftime("%m/%d/%Y")
+prior_date = prior.strftime("%m/%d/%Y")
 
 
 for row in rows:
@@ -302,7 +189,7 @@ total_rooms_change = (
 
 
 park_place_beach = extract_beach_income(
-    messages["Park Place"],
+    reports["Park Place"][2],
     ["Beach Sales"],
 )
 
@@ -438,10 +325,10 @@ if other_flat_hotels:
 table_rows = [
     [
         raw_cell("Hotel"),
-        raw_cell("Revenue 26 / 25"),
-        raw_cell("ADR 26 / 25"),
-        raw_cell("RevPAR 26 / 25"),
-        raw_cell("Rooms 26 / 25"),
+        raw_cell("Revenue Now / Prior"),
+        raw_cell("ADR Now / Prior"),
+        raw_cell("RevPAR Now / Prior"),
+        raw_cell("Rooms Now / Prior"),
     ]
 ]
 
@@ -595,10 +482,13 @@ fallback_text = (
 )
 
 
-client.chat_postMessage(
-    channel=os.environ["SLACK_SUMMARY_CHANNEL"],
-    text=fallback_text,
-    blocks=blocks,
-)
+try:
+    client.chat_postMessage(
+        channel=os.environ["SLACK_SUMMARY_CHANNEL"],
+        text=fallback_text,
+        blocks=blocks,
+    )
+except Exception:
+    raise ReportError("Slack did not confirm the daily sales summary post. Check the summary channel before retrying.") from None
 
-print(fallback_text)
+print(f"Daily sales summary posted for {current_date}.")
