@@ -61,10 +61,28 @@ class PartialSummaryTests(unittest.TestCase):
         self.assertIn("Park Place: No hotel sales figures reported for 12/01/2026.", result["text"])
         self.assertIn("Fenwick: revenue $360.00", result["text"])
         self.assertIn("12/02/2025", flat)
-        for key in ("ADR:", "RevPAR:", "Rooms sold:"):
+        for key in ("ADR Now / Prior", "RevPAR Now / Prior", "Rooms Now / Prior"):
             self.assertIn(key, flat)
         for key in ("Total Revenue", "largest revenue gain", "Beach Income", "$0.00"):
             self.assertNotIn(key, flat)
+
+    def test_partial_uses_the_original_table_and_columns(self):
+        partial = self.run_summary(FakeSlack(fenwick=[full()]))
+        complete = self.run_summary(FakeSlack(fenwick=[full()], park=[full()]))
+        partial_table = next(b for b in partial["blocks"] if b["type"] == "table")
+        complete_table = next(b for b in complete["blocks"] if b["type"] == "table")
+        self.assertEqual(partial_table["column_settings"], complete_table["column_settings"])
+        self.assertEqual(partial_table["rows"][:2], complete_table["rows"][:2])
+        self.assertEqual([c["text"] for c in partial_table["rows"][2]],
+                         ["Park Place", "No figures reported", "—", "—", "—"])
+
+    def test_incomplete_report_has_distinct_row_status(self):
+        partial = self.run_summary(FakeSlack(
+            fenwick=[full()], park=[{"text": "12/01/2026 corrected revenue $999.01"}],
+        ))
+        table = next(b for b in partial["blocks"] if b["type"] == "table")
+        self.assertEqual([c["text"] for c in table["rows"][2]],
+                         ["Park Place", "Corrected report needed", "—", "—", "—"])
 
     def test_fenwick_missing(self):
         result = self.run_summary(FakeSlack(park=[full()]))

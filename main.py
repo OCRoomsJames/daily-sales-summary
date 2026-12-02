@@ -113,84 +113,7 @@ def raw_cell(text: str) -> dict:
     }
 
 
-def publish(text, blocks, current_date):
-    try:
-        client.chat_postMessage(
-            channel=os.environ["SLACK_SUMMARY_CHANNEL"],
-            text=text,
-            blocks=blocks,
-        )
-    except Exception:
-        raise ReportError(
-            "Slack did not confirm the daily sales summary post. Check the summary channel before retrying."
-        ) from None
-
-    print(f"Daily sales summary posted for {current_date}.")
-
-
-def publish_partial(reports, unavailable, current_date):
-    coverage = f"{len(reports)} of {len(CHANNELS)} hotels reported."
-    header = f"Daily Sales Summary for {current_date}. {coverage}"
-    fallback = [header]
-    blocks = [
-        {
-            "type": "header",
-            "text": {"type": "plain_text", "text": "Daily Sales Summary", "emoji": True},
-        },
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*{current_date}* · {coverage}"}],
-        },
-    ]
-    for hotel in CHANNELS:
-        if hotel in unavailable:
-            status = unavailable[hotel]
-            fallback.append(f"{hotel}: {status}")
-            detail = f"*{hotel}*\n{status}"
-        else:
-            row, prior, _ = reports[hotel]
-            detail = f"*{hotel}* · {current_date} vs. {prior:%m/%d/%Y}"
-            for label, key in (("Revenue", "revenue"), ("ADR", "adr"), ("RevPAR", "revpar")):
-                current, previous = row[f"{key}_2026"], row[f"{key}_2025"]
-                detail += f"\n{label}: {money(current)} / {money(previous)}"
-                if previous:
-                    detail += f" ({signed_percent(percent_change(current, previous))})"
-            rooms, prior_rooms = row["rooms_2026"], row["rooms_2025"]
-            detail += f"\nRooms sold: {rooms} / {prior_rooms} ({signed_number(rooms - prior_rooms)})"
-            fallback.append(f"{hotel}: revenue {money(row['revenue_2026'])}; {rooms} rooms sold.")
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": detail}})
-    if reports:
-        note = "Portfolio totals and rankings omitted because not all hotels reported."
-        fallback.append(note)
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
-    publish(" ".join(fallback), blocks, current_date)
-
-
-target = report_date()
-current_date = target.strftime("%m/%d/%Y")
-reports, unavailable = {}, {}
-for hotel, channel_id in CHANNELS.items():
-    history = read_history(client, channel_id, hotel)
-    try:
-        reports[hotel] = select_report(history, hotel, target)
-    except MissingReport:
-        unavailable[hotel] = f"No hotel sales figures reported for {current_date}."
-    except ReportUnavailable:
-        unavailable[hotel] = "No usable sales figures. A complete, corrected report is needed."
-
-if unavailable:
-    publish_partial(reports, unavailable, current_date)
-    raise SystemExit(0)
-
-rows = [report[0] for report in reports.values()]
-prior = reports["Fenwick"][1]
-if reports["Park Place"][1] != prior:
-    raise ReportError("Fenwick and Park Place have different prior-year comparison dates; no summary posted.")
-
-prior_date = prior.strftime("%m/%d/%Y")
-
-
-for row in rows:
+def add_comparisons(row):
     row["revenue_change"] = (
         row["revenue_2026"]
         - row["revenue_2025"]
@@ -215,6 +138,165 @@ for row in rows:
         row["rooms_2026"]
         - row["rooms_2025"]
     )
+    return row
+
+
+def build_table(rows_by_hotel, unavailable):
+    table_rows = [
+        [
+            raw_cell("Hotel"),
+            raw_cell("Revenue Now / Prior"),
+            raw_cell("ADR Now / Prior"),
+            raw_cell("RevPAR Now / Prior"),
+            raw_cell("Rooms Now / Prior"),
+        ]
+    ]
+
+
+    for hotel in CHANNELS:
+        if hotel in unavailable:
+            status = "No figures reported" if unavailable[hotel].startswith("No hotel") else "Corrected report needed"
+            table_rows.append([raw_cell(hotel), raw_cell(status), *[raw_cell("—") for _ in range(3)]])
+            continue
+        row = rows_by_hotel[hotel]
+        revenue_cell = (
+            f"{money(row['revenue_2026'])} / "
+            f"{money(row['revenue_2025'])}\n"
+            f"{performance_indicator(row['revenue_pct'])} "
+            f"{signed_percent(row['revenue_pct'])}"
+        )
+
+        adr_cell = (
+            f"{money(row['adr_2026'])} / "
+            f"{money(row['adr_2025'])}\n"
+            f"{performance_indicator(row['adr_pct'])} "
+            f"{signed_percent(row['adr_pct'])}"
+        )
+
+        revpar_cell = (
+            f"{money(row['revpar_2026'])} / "
+            f"{money(row['revpar_2025'])}\n"
+            f"{performance_indicator(row['revpar_pct'])} "
+            f"{signed_percent(row['revpar_pct'])}"
+        )
+
+        rooms_cell = (
+            f"{row['rooms_2026']} / "
+            f"{row['rooms_2025']}\n"
+            f"{rooms_indicator(row['rooms_change'])} "
+            f"{signed_number(row['rooms_change'])}"
+        )
+
+        table_rows.append(
+            [
+                raw_cell(row["hotel"]),
+                raw_cell(revenue_cell),
+                raw_cell(adr_cell),
+                raw_cell(revpar_cell),
+                raw_cell(rooms_cell),
+            ]
+        )
+
+
+    return {
+        "type": "table",
+        "column_settings": [
+            {
+                "align": "left",
+                "is_wrapped": True,
+            },
+            {
+                "align": "right",
+                "is_wrapped": True,
+            },
+            {
+                "align": "right",
+                "is_wrapped": True,
+            },
+            {
+                "align": "right",
+                "is_wrapped": True,
+            },
+            {
+                "align": "right",
+                "is_wrapped": True,
+            },
+        ],
+        "rows": table_rows,
+    }
+
+
+def publish(text, blocks, current_date):
+    try:
+        client.chat_postMessage(
+            channel=os.environ["SLACK_SUMMARY_CHANNEL"],
+            text=text,
+            blocks=blocks,
+        )
+    except Exception:
+        raise ReportError(
+            "Slack did not confirm the daily sales summary post. Check the summary channel before retrying."
+        ) from None
+
+    print(f"Daily sales summary posted for {current_date}.")
+
+
+def publish_partial(reports, rows_by_hotel, unavailable, current_date):
+    coverage = f"{len(reports)} of {len(CHANNELS)} hotels reported."
+    header = f"Daily Sales Summary for {current_date}. {coverage}"
+    comparison = f"*{current_date}*"
+    if reports:
+        prior = next(iter(reports.values()))[1]
+        comparison += f" compared with *{prior:%m/%d/%Y}*"
+    fallback = [header]
+    blocks = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": "Daily Sales Summary", "emoji": True},
+        },
+        {
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": f"{comparison} · {coverage}"}],
+        },
+    ]
+    for hotel in CHANNELS:
+        if hotel in unavailable:
+            status = unavailable[hotel]
+            fallback.append(f"{hotel}: {status}")
+        else:
+            row = rows_by_hotel[hotel]
+            fallback.append(f"{hotel}: revenue {money(row['revenue_2026'])}; {row['rooms_2026']} rooms sold.")
+    blocks.append(build_table(rows_by_hotel, unavailable))
+    if reports:
+        note = "Portfolio totals and rankings omitted because not all hotels reported."
+        fallback.append(note)
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
+    publish(" ".join(fallback), blocks, current_date)
+
+
+target = report_date()
+current_date = target.strftime("%m/%d/%Y")
+reports, unavailable = {}, {}
+for hotel, channel_id in CHANNELS.items():
+    history = read_history(client, channel_id, hotel)
+    try:
+        reports[hotel] = select_report(history, hotel, target)
+    except MissingReport:
+        unavailable[hotel] = f"No hotel sales figures reported for {current_date}."
+    except ReportUnavailable:
+        unavailable[hotel] = "No usable sales figures. A complete, corrected report is needed."
+
+rows_by_hotel = {hotel: add_comparisons(report[0]) for hotel, report in reports.items()}
+if unavailable:
+    publish_partial(reports, rows_by_hotel, unavailable, current_date)
+    raise SystemExit(0)
+
+rows = list(rows_by_hotel.values())
+prior = reports["Fenwick"][1]
+if reports["Park Place"][1] != prior:
+    raise ReportError("Fenwick and Park Place have different prior-year comparison dates; no summary posted.")
+
+prior_date = prior.strftime("%m/%d/%Y")
 
 
 total_revenue_2026 = sum(
@@ -387,84 +469,7 @@ if other_flat_hotels:
     )
 
 
-table_rows = [
-    [
-        raw_cell("Hotel"),
-        raw_cell("Revenue Now / Prior"),
-        raw_cell("ADR Now / Prior"),
-        raw_cell("RevPAR Now / Prior"),
-        raw_cell("Rooms Now / Prior"),
-    ]
-]
-
-
-for row in rows:
-    revenue_cell = (
-        f"{money(row['revenue_2026'])} / "
-        f"{money(row['revenue_2025'])}\n"
-        f"{performance_indicator(row['revenue_pct'])} "
-        f"{signed_percent(row['revenue_pct'])}"
-    )
-
-    adr_cell = (
-        f"{money(row['adr_2026'])} / "
-        f"{money(row['adr_2025'])}\n"
-        f"{performance_indicator(row['adr_pct'])} "
-        f"{signed_percent(row['adr_pct'])}"
-    )
-
-    revpar_cell = (
-        f"{money(row['revpar_2026'])} / "
-        f"{money(row['revpar_2025'])}\n"
-        f"{performance_indicator(row['revpar_pct'])} "
-        f"{signed_percent(row['revpar_pct'])}"
-    )
-
-    rooms_cell = (
-        f"{row['rooms_2026']} / "
-        f"{row['rooms_2025']}\n"
-        f"{rooms_indicator(row['rooms_change'])} "
-        f"{signed_number(row['rooms_change'])}"
-    )
-
-    table_rows.append(
-        [
-            raw_cell(row["hotel"]),
-            raw_cell(revenue_cell),
-            raw_cell(adr_cell),
-            raw_cell(revpar_cell),
-            raw_cell(rooms_cell),
-        ]
-    )
-
-
-table_block = {
-    "type": "table",
-    "column_settings": [
-        {
-            "align": "left",
-            "is_wrapped": True,
-        },
-        {
-            "align": "right",
-            "is_wrapped": True,
-        },
-        {
-            "align": "right",
-            "is_wrapped": True,
-        },
-        {
-            "align": "right",
-            "is_wrapped": True,
-        },
-        {
-            "align": "right",
-            "is_wrapped": True,
-        },
-    ],
-    "rows": table_rows,
-}
-
+table_block = build_table(rows_by_hotel, unavailable)
 
 blocks = [
     {
