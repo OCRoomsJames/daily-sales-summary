@@ -35,6 +35,14 @@ class ReportError(RuntimeError):
     """Only fixed descriptions, hotel names and business dates go in these errors."""
 
 
+class ReportUnavailable(ReportError):
+    """The hotel had no usable report, rather than a Slack service failure."""
+
+
+class MissingReport(ReportUnavailable):
+    """No report or sales update was found for the target date."""
+
+
 def report_date(now=None):
     eastern = datetime.now(ET) if now is None else now.astimezone(ET)
     return eastern.date() - timedelta(days=1)
@@ -89,9 +97,9 @@ def select_report(history, hotel, target):
             prior = parse_section(text[older.end():newer.start()])
             current = parse_section(text[newer.end():])
             if not 358 <= (target - dates[0]).days <= 372 or not prior or not current:
-                raise ReportError(f"{label}: latest dated report is incomplete or invalid; waiting for a corrected full report.")
+                raise ReportUnavailable(f"{label}: latest dated report is incomplete or invalid; waiting for a corrected full report.")
             if any(value < 0 for block in (prior, current) for value in block.values()):
-                raise ReportError(f"{label}: report contains negative figures; waiting for a corrected full report.")
+                raise ReportUnavailable(f"{label}: report contains negative figures; waiting for a corrected full report.")
             row = {"hotel": hotel}
             for key in LABELS:
                 row[f"{key}_2025"] = prior[key]
@@ -104,6 +112,6 @@ def select_report(history, hotel, target):
         if (target in dates and correction) or (
             SALES_NOTE.search(text) and (re.search(r"\d", text) or correction)
         ):
-            raise ReportError(f"{label}: newer sales note is not a complete report; waiting for a corrected full report.")
+            raise ReportUnavailable(f"{label}: newer sales note is not a complete report; waiting for a corrected full report.")
 
-    raise ReportError(f"{label}: no complete report found.")
+    raise MissingReport(f"{label}: no complete report found.")

@@ -3,7 +3,9 @@ import re
 
 from slack_sdk import WebClient
 
-from sales_input import ReportError, read_history, report_date, select_report
+from sales_input import (
+    MissingReport, ReportError, ReportUnavailable, read_history, report_date, select_report,
+)
 
 
 client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
@@ -111,17 +113,80 @@ def raw_cell(text: str) -> dict:
     }
 
 
+def publish(text, blocks, current_date):
+    try:
+        client.chat_postMessage(
+            channel=os.environ["SLACK_SUMMARY_CHANNEL"],
+            text=text,
+            blocks=blocks,
+        )
+    except Exception:
+        raise ReportError(
+            "Slack did not confirm the daily sales summary post. Check the summary channel before retrying."
+        ) from None
+
+    print(f"Daily sales summary posted for {current_date}.")
+
+
+def publish_partial(reports, unavailable, current_date):
+    coverage = f"{len(reports)} of {len(CHANNELS)} hotels reported."
+    header = f"Daily Sales Summary for {current_date}. {coverage}"
+    fallback = [header]
+    blocks = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": "Daily Sales Summary", "emoji": True},
+        },
+        {
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": f"*{current_date}* · {coverage}"}],
+        },
+    ]
+    for hotel in CHANNELS:
+        if hotel in unavailable:
+            status = unavailable[hotel]
+            fallback.append(f"{hotel}: {status}")
+            detail = f"*{hotel}*\n{status}"
+        else:
+            row, prior, _ = reports[hotel]
+            detail = f"*{hotel}* · {current_date} vs. {prior:%m/%d/%Y}"
+            for label, key in (("Revenue", "revenue"), ("ADR", "adr"), ("RevPAR", "revpar")):
+                current, previous = row[f"{key}_2026"], row[f"{key}_2025"]
+                detail += f"\n{label}: {money(current)} / {money(previous)}"
+                if previous:
+                    detail += f" ({signed_percent(percent_change(current, previous))})"
+            rooms, prior_rooms = row["rooms_2026"], row["rooms_2025"]
+            detail += f"\nRooms sold: {rooms} / {prior_rooms} ({signed_number(rooms - prior_rooms)})"
+            fallback.append(f"{hotel}: revenue {money(row['revenue_2026'])}; {rooms} rooms sold.")
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": detail}})
+    if reports:
+        note = "Portfolio totals and rankings omitted because not all hotels reported."
+        fallback.append(note)
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
+    publish(" ".join(fallback), blocks, current_date)
+
+
 target = report_date()
-reports = {
-    hotel: select_report(read_history(client, channel_id, hotel), hotel, target)
-    for hotel, channel_id in CHANNELS.items()
-}
+current_date = target.strftime("%m/%d/%Y")
+reports, unavailable = {}, {}
+for hotel, channel_id in CHANNELS.items():
+    history = read_history(client, channel_id, hotel)
+    try:
+        reports[hotel] = select_report(history, hotel, target)
+    except MissingReport:
+        unavailable[hotel] = f"No hotel sales figures reported for {current_date}."
+    except ReportUnavailable:
+        unavailable[hotel] = "No usable sales figures. A complete, corrected report is needed."
+
+if unavailable:
+    publish_partial(reports, unavailable, current_date)
+    raise SystemExit(0)
+
 rows = [report[0] for report in reports.values()]
 prior = reports["Fenwick"][1]
 if reports["Park Place"][1] != prior:
     raise ReportError("Fenwick and Park Place have different prior-year comparison dates; no summary posted.")
 
-current_date = target.strftime("%m/%d/%Y")
 prior_date = prior.strftime("%m/%d/%Y")
 
 
@@ -482,13 +547,4 @@ fallback_text = (
 )
 
 
-try:
-    client.chat_postMessage(
-        channel=os.environ["SLACK_SUMMARY_CHANNEL"],
-        text=fallback_text,
-        blocks=blocks,
-    )
-except Exception:
-    raise ReportError("Slack did not confirm the daily sales summary post. Check the summary channel before retrying.") from None
-
-print(f"Daily sales summary posted for {current_date}.")
+publish(fallback_text, blocks, current_date)
